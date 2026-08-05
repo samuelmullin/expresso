@@ -15,6 +15,13 @@ config :nerves,
     hostname_pattern: "nerves-%s"
   ]
 
+# Automatically mark firmware validated once startup completes. Without this,
+# a freshly-upgraded A/B slot never gets marked valid, and the *next* OTA
+# update fails with "It doesn't look like either the A or B partitions are
+# active" — fwup's upgrade.a/upgrade.b tasks both require the currently
+# running slot to already be validated.
+config :nerves_runtime, startup_guard_enabled: true
+
 # Configure the device for SSH IEx prompt access and firmware updates
 #
 # * See https://hexdocs.pm/nerves_ssh/readme.html for general SSH configuration
