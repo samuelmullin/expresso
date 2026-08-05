@@ -1,6 +1,27 @@
 /* This file is for your main application CSS */
 @import "./phoenix.css";
 
+:root {
+  --bg: #0f0f1a;
+  --bg-card: #1a1a2e;
+  --bg-card-alt: #232338;
+  --border: #33334a;
+  --text: #e8e8f0;
+  --text-dim: #a0a0b8;
+  --text-faint: #7a7a90;
+  --accent: #b98eff;
+}
+
+html, body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+header {
+  background: var(--bg-card) !important;
+  border-bottom: 1px solid var(--border) !important;
+}
+
 /* Dashboard layout */
 .dashboard {
   max-width: 900px;
@@ -14,9 +35,10 @@
 /* Status bar */
 .status-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1.5rem;
-  background: #1a1a2e;
+  gap: 1rem 1.5rem;
+  background: var(--bg-card);
   color: #e0e0e0;
   border-radius: 8px;
   padding: 1rem 1.5rem;
@@ -46,6 +68,18 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: #888;
+}
+
+@media (max-width: 480px) {
+  .status-bar {
+    justify-content: center;
+    gap: 0.75rem 1rem;
+    padding: 1rem;
+  }
+
+  .status-item--large .status-value {
+    font-size: 1.6rem;
+  }
 }
 
 .mode-badge {
@@ -83,7 +117,7 @@
 
 /* Chart */
 .chart-box {
-  background: #fff;
+  background: var(--bg-card);
   border-radius: 8px;
   padding: 0.75rem;
 }
@@ -96,32 +130,35 @@
 }
 
 .chart-box svg .exc-domain {
-  stroke: #ccc;
+  stroke: var(--border);
 }
 
 .chart-box svg .exc-grid {
-  stroke: #eee;
+  stroke: #2a2a40;
 }
 
 .chart-box svg .exc-tick text {
-  fill: #888;
+  fill: var(--text-dim);
   font-size: 0.7rem;
   font-weight: normal;
 }
 
+/* Contex embeds its own `text { fill: black }` inline in the SVG; this needs
+   to beat that on specificity for titles, axis labels and legend text. */
 .chart-box svg text {
   font-family: inherit;
+  fill: var(--text-dim);
 }
 
 /* Settings */
 .box {
-  border: 1px solid #ddd;
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 1rem;
 }
 
 .settings-box {
-  background: #fafafa;
+  background: var(--bg-card);
 }
 
 .settings-grid {
@@ -134,8 +171,8 @@
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  background: #fff;
-  border: 1px solid #e5e5e5;
+  background: var(--bg-card-alt);
+  border: 1px solid var(--border);
   border-radius: 6px;
   break-inside: avoid;
   margin-bottom: 1.5rem;
@@ -147,7 +184,7 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #666;
+  color: var(--accent);
   margin: 0 0 0.25rem;
 }
 
@@ -156,20 +193,23 @@
   flex-direction: column;
   gap: 0.15rem;
   font-size: 0.8rem;
-  color: #444;
+  color: var(--text-dim);
 }
 
 .settings-input {
   width: 100%;
   padding: 0.3rem 0.5rem;
-  border: 1px solid #ccc;
+  border: 1px solid var(--border);
   border-radius: 4px;
   font-size: 0.9rem;
+  background: var(--bg-card);
+  color: var(--text);
 }
 
 .settings-input:disabled {
-  background: #f0f0f0;
-  color: #888;
+  background: var(--bg-card-alt);
+  color: var(--text-faint);
+  border-color: #2a2a40;
 }
 
 .settings-checkbox-label {
@@ -189,14 +229,14 @@
   flex-direction: column;
   gap: 0.2rem;
   font-size: 0.8rem;
-  color: #555;
+  color: var(--text-dim);
 }
 
 .gain-row {
   display: flex;
   justify-content: space-between;
   padding: 0.1rem 0;
-  border-bottom: 1px solid #eee;
+  border-bottom: 1px solid var(--border);
 }
 
 .settings-actions {
@@ -207,17 +247,17 @@
 
 .btn {
   padding: 0.4rem 1rem;
-  border: 1px solid #ccc;
+  border: 1px solid var(--border);
   border-radius: 4px;
-  background: #f5f5f5;
-  color: #333;
+  background: var(--bg-card-alt);
+  color: var(--text);
   cursor: pointer;
   font-size: 0.85rem;
 }
 
 .btn:hover, .btn:focus {
-  background: #ebebeb;
-  color: #333;
+  background: #2c2c46;
+  color: var(--text);
   outline: 0;
 }
 
