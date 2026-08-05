@@ -15,6 +15,13 @@ config :nerves,
     hostname_pattern: "nerves-%s"
   ]
 
+# Automatically mark firmware validated once startup completes. Without this,
+# a freshly-upgraded A/B slot never gets marked valid, and the *next* OTA
+# update fails with "It doesn't look like either the A or B partitions are
+# active" — fwup's upgrade.a/upgrade.b tasks both require the currently
+# running slot to already be validated.
+config :nerves_runtime, startup_guard_enabled: true
+
 # Configure the device for SSH IEx prompt access and firmware updates
 #
 # * See https://hexdocs.pm/nerves_ssh/readme.html for general SSH configuration
@@ -41,6 +48,31 @@ config :nerves_ssh,
 
 # Configure the network using vintage_net
 # See https://github.com/nerves-networking/vintage_net for more information
+
+wifi_ssid =
+  System.get_env("WIFI_SSID") ||
+    Mix.raise("""
+    WIFI_SSID environment variable is not set. wlan0 would silently build
+    with a non-existent placeholder network otherwise. Set WIFI_SSID and
+    WIFI_PSK before building firmware for a target, e.g.:
+
+        export WIFI_SSID="your-network-name"
+        export WIFI_PSK="your-network-password"
+        mix firmware
+    """)
+
+wifi_psk =
+  System.get_env("WIFI_PSK") ||
+    Mix.raise("""
+    WIFI_PSK environment variable is not set. wlan0 would silently build
+    with a non-existent placeholder network otherwise. Set WIFI_SSID and
+    WIFI_PSK before building firmware for a target, e.g.:
+
+        export WIFI_SSID="your-network-name"
+        export WIFI_PSK="your-network-password"
+        mix firmware
+    """)
+
 config :vintage_net,
   regulatory_domain: "US",
   config: [
@@ -52,11 +84,11 @@ config :vintage_net,
      }},
     {"wlan0",
      %{
-       type: VintageNet.Technology.WiFi,
+       type: VintageNetWiFi,
        wifi: %{
          key_mgmt: System.get_env("WIFI_KEY_MANAGEMENT", "wpa_psk") |> String.to_atom(),
-         ssid: System.get_env("WIFI_SSID", "yourssid"),
-         psk: System.get_env("WIFI_PSK", "yourpassword")
+         ssid: wifi_ssid,
+         psk: wifi_psk
        },
        ipv4: %{
          method: :dhcp

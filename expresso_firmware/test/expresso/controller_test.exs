@@ -279,15 +279,16 @@ defmodule ExpressoFirmware.ControllerTest do
         reading: 94.0,
         last_error: 1.0,
         last_output: 100,
-        # frozen during previous saturation
-        error_sum: 20.0,
+        # frozen during previous saturation, comfortably under the ki-derived
+        # clamp (effective_max_integral = @max_integral_output_pct / ki = 50/2.5 = 20.0)
+        # so this test demonstrates resumed accumulation rather than re-hitting it
+        error_sum: 10.0,
         # reading from get_reading() will be 95, so error = 96 - 95 = 1
         setpoint: 96.0,
         kp: 16.0,
         ki: 2.5,
         kd: 16.0,
         cycle_ms: 1000,
-        max_integral: 25.0,
         min_output: 0,
         max_output: 100
       }
@@ -297,8 +298,39 @@ defmodule ExpressoFirmware.ControllerTest do
       # Error is now small (1°C), so output won't saturate
       # error_sum should resume accumulating
       # frozen value + new error
-      expected_error_sum = 20.0 + 1.0
+      expected_error_sum = 10.0 + 1.0
       assert new_state.error_sum == expected_error_sum
+    end
+
+    test "integral clamp scales with ki instead of crippling small autotuned gains" do
+      # Regression test: a fixed error_sum clamp (previously a flat
+      # max_integral: 20.0) sized for the hand-tuned ki=2.5 default silently
+      # strangled integral action once autotune computed a much smaller ki
+      # (observed on hardware: ki=0.0149). The clamp must scale with ki so
+      # the integral term's max *output* contribution stays consistent
+      # instead of shrinking to near-zero.
+      state = %Controller.State{
+        mode: :pid,
+        initialized: true,
+        reading: 95.0,
+        last_error: 6.0,
+        last_output: 4,
+        error_sum: 300.0,
+        setpoint: 101.0,
+        kp: 0.818,
+        ki: 0.0149,
+        kd: 0,
+        cycle_ms: 1000,
+        min_output: 0,
+        max_output: 100
+      }
+
+      {:noreply, new_state, _} = Controller.handle_info(:control_loop, state)
+
+      # effective_max_integral = 50.0 / 0.0149 ≈ 3356 — the old fixed clamp
+      # of 20.0 would have capped this well below the starting error_sum,
+      # so error_sum accumulating past 300 proves the clamp scaled up.
+      assert new_state.error_sum == 306.0
     end
   end
 
@@ -331,23 +363,9 @@ defmodule ExpressoFirmware.ControllerTest do
       assert sample.out == new_state.last_output
     end
 
-    test "disabled mode tick does not add a sample" do
+    test "disabled mode tick still adds a sample so the chart keeps tracking real temperature" do
       state = %Controller.State{
         mode: :disabled,
-        history: :queue.new(),
-        history_count: 0,
-      }
-
-      {:noreply, new_state, _} = Controller.handle_info(:control_loop, state)
-
-      assert new_state.history_count == 0
-      assert :queue.to_list(new_state.history) == []
-    end
-
-    test "uninitialized PID tick does not add a sample" do
-      state = %Controller.State{
-        mode: :pid,
-        initialized: false,
         setpoint: 93.5,
         history: :queue.new(),
         history_count: 0,
@@ -355,8 +373,29 @@ defmodule ExpressoFirmware.ControllerTest do
 
       {:noreply, new_state, _} = Controller.handle_info(:control_loop, state)
 
-      assert new_state.history_count == 0
-      assert :queue.to_list(new_state.history) == []
+      assert new_state.history_count == 1
+      assert [sample] = :queue.to_list(new_state.history)
+      assert sample.mode == :disabled
+      assert sample.out == 0
+      assert sample.temp == 95.0
+    end
+
+    test "uninitialized PID tick still adds a sample" do
+      state = %Controller.State{
+        mode: :pid,
+        initialized: false,
+        setpoint: 93.5,
+        last_output: 0,
+        history: :queue.new(),
+        history_count: 0,
+      }
+
+      {:noreply, new_state, _} = Controller.handle_info(:control_loop, state)
+
+      assert new_state.history_count == 1
+      assert [sample] = :queue.to_list(new_state.history)
+      assert sample.mode == :pid
+      assert sample.temp == 95.0
     end
 
     test "ring buffer wraps at history max and drops oldest sample" do
@@ -670,10 +709,12 @@ defmodule ExpressoFirmware.ControllerTest do
       assert_receive {:set_output, 50, 100}
     end
 
-    test "init skips calibration when already calibrated" do
+    test "init skips calibration when already calibrated and resumes PID control" do
       Application.put_env(:expresso_firmware, :heater_module, ColdHeater)
       {:ok, state} = Controller.init(calibrated: true)
-      assert state.mode == :disabled
+      assert state.mode == :pid
+      assert state.initialized == false
+      assert state.disable_reason == nil
     end
 
     test "init skips calibration when warm and sets calibration_needed reason" do
@@ -711,6 +752,13 @@ defmodule ExpressoFirmware.ControllerTest do
       assert new_state.brew_kp > 0
       assert new_state.kp == new_state.brew_kp
       assert_receive {:set_output, 0, 100}
+
+      # Regression: successful calibration must hand back to active PID
+      # control, not strand the heater at 0% output indefinitely in :disabled
+      # with no way back except a raw GenServer.cast or cycling the brew switch.
+      assert new_state.mode == :pid
+      assert new_state.initialized == false
+      assert new_state.disable_reason == nil
     end
   end
 

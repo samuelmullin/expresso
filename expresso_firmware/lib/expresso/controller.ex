@@ -19,6 +19,13 @@ defmodule ExpressoFirmware.Controller do
   @default_process_gain 1.0
   @history_max 600
 
+  # Anti-windup: max fraction of output the integral term may ever contribute.
+  # error_sum's clamp is derived from this and the *current* ki (rather than a
+  # flat error_sum limit) so integral authority stays consistent regardless of
+  # what ki autotune computes — a fixed error_sum clamp sized for one ki value
+  # silently strangles integral action under a much smaller autotuned ki.
+  @max_integral_output_pct 50.0
+
   # Sensor safety bounds (DS18B20 range is -55°C to +125°C; boiler can't physically exceed these)
   @sensor_min_c 0.0
   @sensor_max_c 200.0
@@ -117,6 +124,8 @@ defmodule ExpressoFirmware.Controller do
   def set_config(new_config), do: GenServer.call(__MODULE__, {:set_config, new_config})
   def get_state(), do: GenServer.call(__MODULE__, :get_state)
   def get_history(), do: GenServer.call(__MODULE__, :get_history)
+  def enable_pid(), do: GenServer.cast(__MODULE__, :enable_pid)
+  def disable_pid(), do: GenServer.cast(__MODULE__, :disable_pid)
 
   @doc """
   Calculate PID gains using Lambda Tuning method.
@@ -236,10 +245,20 @@ defmodule ExpressoFirmware.Controller do
         begin_calibration(base_state)
       else
         if not base_state.calibrated do
-          Logger.warning("Not calibrated and machine is warm (#{reading}°C) — using default gains until next cold boot")
+          if sensor_ok do
+            Logger.warning("Not calibrated and machine is warm (#{reading}°C) — using default gains until next cold boot")
+          else
+            Logger.warning("Not calibrated and initial sensor reading was unavailable — using default gains until next cold boot")
+          end
+
           struct(base_state, disable_reason: :calibration_needed)
         else
-          base_state
+          # Already calibrated — resume active control on every restart (OTA
+          # reboot, crash recovery, power cycle) instead of coming up
+          # :disabled and requiring a manual Enable click or brew-switch
+          # cycle every single time.
+          Logger.info("Calibrated — resuming PID control on boot")
+          struct(base_state, mode: :pid, initialized: false)
         end
       end
 
@@ -484,6 +503,7 @@ defmodule ExpressoFirmware.Controller do
     if valid_reading?(reading) do
       Logger.debug("PID controller initializing: setpoint=#{state.setpoint}, reading=#{reading}")
       state = struct(state, reading: reading, last_error: state.setpoint - reading, initialized: true, sensor_failure_count: 0)
+      state = record_sample(state, reading, state.last_output)
       Process.send_after(self(), :control_loop, state.cycle_ms)
       {:noreply, state, 2 * state.cycle_ms}
     else
@@ -514,7 +534,7 @@ defmodule ExpressoFirmware.Controller do
           if unclamped_output >= state.max_output or unclamped_output <= state.min_output do
             state.error_sum
           else
-            clamp_integral(state.error_sum + error, state.max_integral)
+            clamp_integral(state.error_sum + error, effective_max_integral(state.ki))
           end
 
         output =
@@ -552,6 +572,7 @@ defmodule ExpressoFirmware.Controller do
     elapsed = System.monotonic_time(:millisecond) - state.cal_start_ms
 
     heater().set_output(@cal_step_output, state.max_output)
+    state = record_sample(state, reading, @cal_step_output)
 
     if elapsed >= @cal_duration_ms do
       # Fit uses only historically collected samples — not the final trigger reading
@@ -577,9 +598,14 @@ defmodule ExpressoFirmware.Controller do
                 Logger.error("Config.save after calibration failed: #{inspect(reason)} — will re-calibrate on next cold boot")
                 false
             end
+          # On success, hand straight back to PID control — calibrating and then
+          # sitting at 0% output forever isn't useful. A failed save leaves the
+          # machine :disabled since it genuinely needs attention (it'll
+          # re-calibrate on the next cold boot).
           new_state =
             struct(state,
-              mode: :disabled,
+              mode: if(calibrated, do: :pid, else: :disabled),
+              initialized: false,
               tau_seconds: tau,
               process_gain: process_gain,
               brew_kp: new_brew_kp, brew_ki: new_brew_ki, brew_kd: new_brew_kd,
@@ -614,8 +640,15 @@ defmodule ExpressoFirmware.Controller do
   @impl true
   def handle_info(:control_loop, %State{mode: :disabled} = state) do
     Logger.debug("Heater control is disabled")
+
+    reading = get_reading()
+    reading = if valid_reading?(reading), do: reading, else: state.reading
+
+    state = struct(state, reading: reading, last_output: 0, last_error: 0, error_sum: 0)
+    state = record_sample(state, reading, 0)
+
     Process.send_after(self(), :control_loop, state.cycle_ms)
-    {:noreply, struct(state, last_output: 0, last_error: 0, error_sum: 0), 2 * state.cycle_ms}
+    {:noreply, state, 2 * state.cycle_ms}
   end
 
   @impl true
@@ -724,6 +757,11 @@ defmodule ExpressoFirmware.Controller do
   defp clamp_integral(integral, max_integral) when integral > max_integral, do: max_integral
   defp clamp_integral(integral, max_integral) when integral < -max_integral, do: -max_integral
   defp clamp_integral(integral, _), do: integral
+
+  # ki <= 0 contributes nothing to output regardless of error_sum, so the
+  # clamp value is moot — 0.0 keeps error_sum from growing unboundedly.
+  defp effective_max_integral(ki) when ki > 0, do: @max_integral_output_pct / ki
+  defp effective_max_integral(_ki), do: 0.0
 
   defp get_reading(), do: heater().get_reading()
 
