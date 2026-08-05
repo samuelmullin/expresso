@@ -124,6 +124,8 @@ defmodule ExpressoFirmware.Controller do
   def set_config(new_config), do: GenServer.call(__MODULE__, {:set_config, new_config})
   def get_state(), do: GenServer.call(__MODULE__, :get_state)
   def get_history(), do: GenServer.call(__MODULE__, :get_history)
+  def enable_pid(), do: GenServer.cast(__MODULE__, :enable_pid)
+  def disable_pid(), do: GenServer.cast(__MODULE__, :disable_pid)
 
   @doc """
   Calculate PID gains using Lambda Tuning method.
@@ -591,9 +593,14 @@ defmodule ExpressoFirmware.Controller do
                 Logger.error("Config.save after calibration failed: #{inspect(reason)} — will re-calibrate on next cold boot")
                 false
             end
+          # On success, hand straight back to PID control — calibrating and then
+          # sitting at 0% output forever isn't useful. A failed save leaves the
+          # machine :disabled since it genuinely needs attention (it'll
+          # re-calibrate on the next cold boot).
           new_state =
             struct(state,
-              mode: :disabled,
+              mode: if(calibrated, do: :pid, else: :disabled),
+              initialized: false,
               tau_seconds: tau,
               process_gain: process_gain,
               brew_kp: new_brew_kp, brew_ki: new_brew_ki, brew_kd: new_brew_kd,

@@ -40,4 +40,8 @@ defmodule ExpressoUi.StubController do
   def autotune_lambda(_lambda_seconds), do: {:ok, {@state.brew_kp, @state.brew_ki, @state.brew_kd}}
 
   def start_calibration, do: {:error, :temperature_too_high}
+
+  def enable_pid, do: :ok
+
+  def disable_pid, do: :ok
 end

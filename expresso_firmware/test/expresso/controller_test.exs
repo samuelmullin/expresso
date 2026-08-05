@@ -750,6 +750,13 @@ defmodule ExpressoFirmware.ControllerTest do
       assert new_state.brew_kp > 0
       assert new_state.kp == new_state.brew_kp
       assert_receive {:set_output, 0, 100}
+
+      # Regression: successful calibration must hand back to active PID
+      # control, not strand the heater at 0% output indefinitely in :disabled
+      # with no way back except a raw GenServer.cast or cycling the brew switch.
+      assert new_state.mode == :pid
+      assert new_state.initialized == false
+      assert new_state.disable_reason == nil
     end
   end
 

@@ -26,6 +26,11 @@ defmodule ExpressoUiWeb.ControllerLive do
           <%= if @disable_reason do %>
             <span class="disable-reason"><%= format_disable_reason(@disable_reason) %></span>
           <% end %>
+          <%= if @mode == :disabled do %>
+            <button type="button" phx-click="enable_pid" class="btn btn-primary">Enable</button>
+          <% else %>
+            <button type="button" phx-click="disable_pid" class="btn btn-secondary">Disable</button>
+          <% end %>
           <span class="status-label">mode</span>
         </div>
         <div class="status-item">
@@ -202,6 +207,40 @@ defmodule ExpressoUiWeb.ControllerLive do
 
   def handle_event("edit", _, socket) do
     {:noreply, assign(socket, settings_locked: false, save_result: nil, save_ticks: 0)}
+  end
+
+  def handle_event("enable_pid", _, socket) do
+    controller().enable_pid()
+    state = controller().get_state()
+
+    {:noreply,
+     assign(
+       socket,
+       build_assigns(
+         state,
+         socket.assigns.history,
+         socket.assigns.settings_locked,
+         socket.assigns.save_result,
+         socket.assigns.save_ticks
+       )
+     )}
+  end
+
+  def handle_event("disable_pid", _, socket) do
+    controller().disable_pid()
+    state = controller().get_state()
+
+    {:noreply,
+     assign(
+       socket,
+       build_assigns(
+         state,
+         socket.assigns.history,
+         socket.assigns.settings_locked,
+         socket.assigns.save_result,
+         socket.assigns.save_ticks
+       )
+     )}
   end
 
   def handle_event("cancel", _, socket) do
