@@ -49,6 +49,19 @@ defmodule ExpressoFirmware.GaggiaHeater do
   def init(config) do
     state = struct(%HeaterState{}, config)
     disable_pwm(state)
+
+    # Take a real reading synchronously before returning so dependents that
+    # start after us (e.g. Controller, which reads our cached state during
+    # its own init/1) never see the struct default of 0.0.
+    state =
+      try do
+        struct(state, reading: state.sensor_module.get_temp())
+      rescue
+        _ -> state
+      catch
+        _, _ -> state
+      end
+
     Process.send_after(self(), :reading_loop, state.reading_loop_ms)
     {:ok, state}
   end

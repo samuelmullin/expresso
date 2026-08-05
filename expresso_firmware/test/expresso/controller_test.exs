@@ -331,23 +331,9 @@ defmodule ExpressoFirmware.ControllerTest do
       assert sample.out == new_state.last_output
     end
 
-    test "disabled mode tick does not add a sample" do
+    test "disabled mode tick still adds a sample so the chart keeps tracking real temperature" do
       state = %Controller.State{
         mode: :disabled,
-        history: :queue.new(),
-        history_count: 0,
-      }
-
-      {:noreply, new_state, _} = Controller.handle_info(:control_loop, state)
-
-      assert new_state.history_count == 0
-      assert :queue.to_list(new_state.history) == []
-    end
-
-    test "uninitialized PID tick does not add a sample" do
-      state = %Controller.State{
-        mode: :pid,
-        initialized: false,
         setpoint: 93.5,
         history: :queue.new(),
         history_count: 0,
@@ -355,8 +341,29 @@ defmodule ExpressoFirmware.ControllerTest do
 
       {:noreply, new_state, _} = Controller.handle_info(:control_loop, state)
 
-      assert new_state.history_count == 0
-      assert :queue.to_list(new_state.history) == []
+      assert new_state.history_count == 1
+      assert [sample] = :queue.to_list(new_state.history)
+      assert sample.mode == :disabled
+      assert sample.out == 0
+      assert sample.temp == 95.0
+    end
+
+    test "uninitialized PID tick still adds a sample" do
+      state = %Controller.State{
+        mode: :pid,
+        initialized: false,
+        setpoint: 93.5,
+        last_output: 0,
+        history: :queue.new(),
+        history_count: 0,
+      }
+
+      {:noreply, new_state, _} = Controller.handle_info(:control_loop, state)
+
+      assert new_state.history_count == 1
+      assert [sample] = :queue.to_list(new_state.history)
+      assert sample.mode == :pid
+      assert sample.temp == 95.0
     end
 
     test "ring buffer wraps at history max and drops oldest sample" do

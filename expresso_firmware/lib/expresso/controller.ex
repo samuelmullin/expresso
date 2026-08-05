@@ -236,7 +236,12 @@ defmodule ExpressoFirmware.Controller do
         begin_calibration(base_state)
       else
         if not base_state.calibrated do
-          Logger.warning("Not calibrated and machine is warm (#{reading}°C) — using default gains until next cold boot")
+          if sensor_ok do
+            Logger.warning("Not calibrated and machine is warm (#{reading}°C) — using default gains until next cold boot")
+          else
+            Logger.warning("Not calibrated and initial sensor reading was unavailable — using default gains until next cold boot")
+          end
+
           struct(base_state, disable_reason: :calibration_needed)
         else
           base_state
@@ -484,6 +489,7 @@ defmodule ExpressoFirmware.Controller do
     if valid_reading?(reading) do
       Logger.debug("PID controller initializing: setpoint=#{state.setpoint}, reading=#{reading}")
       state = struct(state, reading: reading, last_error: state.setpoint - reading, initialized: true, sensor_failure_count: 0)
+      state = record_sample(state, reading, state.last_output)
       Process.send_after(self(), :control_loop, state.cycle_ms)
       {:noreply, state, 2 * state.cycle_ms}
     else
@@ -552,6 +558,7 @@ defmodule ExpressoFirmware.Controller do
     elapsed = System.monotonic_time(:millisecond) - state.cal_start_ms
 
     heater().set_output(@cal_step_output, state.max_output)
+    state = record_sample(state, reading, @cal_step_output)
 
     if elapsed >= @cal_duration_ms do
       # Fit uses only historically collected samples — not the final trigger reading
@@ -614,8 +621,15 @@ defmodule ExpressoFirmware.Controller do
   @impl true
   def handle_info(:control_loop, %State{mode: :disabled} = state) do
     Logger.debug("Heater control is disabled")
+
+    reading = get_reading()
+    reading = if valid_reading?(reading), do: reading, else: state.reading
+
+    state = struct(state, reading: reading, last_output: 0, last_error: 0, error_sum: 0)
+    state = record_sample(state, reading, 0)
+
     Process.send_after(self(), :control_loop, state.cycle_ms)
-    {:noreply, struct(state, last_output: 0, last_error: 0, error_sum: 0), 2 * state.cycle_ms}
+    {:noreply, state, 2 * state.cycle_ms}
   end
 
   @impl true

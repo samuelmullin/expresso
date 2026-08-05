@@ -1,7 +1,7 @@
 defmodule ExpressoUiWeb.ReadingChartComponent do
   use Phoenix.LiveComponent
 
-  @empty [%{elapsed: 0, temp: 0.0, sp: 0.0}]
+  @empty [%{elapsed: 0, temp: 0.0, sp: 0.0}, %{elapsed: 0, temp: 0.0, sp: 0.0}]
 
   def render(assigns) do
     ~H"""
@@ -15,7 +15,12 @@ defmodule ExpressoUiWeb.ReadingChartComponent do
     {:ok, assign(socket, svg: "")}
   end
 
+  # Contex's smoothed line renderer only emits the SVG path's leading "M" (moveto)
+  # once it has seen a second point — with exactly one point it still appends a
+  # dangling "C" curve command, producing an invalid `d` attribute. Never hand it
+  # fewer than 2 points.
   def update(%{history: []}, socket), do: update(%{history: @empty}, socket)
+  def update(%{history: [only]}, socket), do: update(%{history: [only, only]}, socket)
   def update(%{history: history}, socket) do
     t0 = Map.get(hd(history), :t, 0)
 
