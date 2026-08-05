@@ -34,6 +34,12 @@ defmodule ExpressoFirmware.Controller do
   # Max continuous brew time before forced heater cut
   @max_brew_ms 60_000
 
+  # Mechanical switch contact bounce: without this, a single physical
+  # actuation can fire the GPIO interrupt dozens of times within
+  # milliseconds (observed on hardware: 20+ ON/OFF events inside 30ms),
+  # each one resetting error_sum and swapping gains/setpoint.
+  @switch_debounce_ms 50
+
   # Step-response calibration defaults
   @cal_step_output 50        # % heater output during step
   @cal_duration_ms 300_000   # 5 minutes
@@ -88,6 +94,8 @@ defmodule ExpressoFirmware.Controller do
               steam_switch_ref: nil,
               brew_switch_state: :off,
               steam_switch_state: :off,
+              brew_switch_changed_ms: nil,
+              steam_switch_changed_ms: nil,
               mode: :disabled,
               reading: 20.0,
               last_error: 0,
@@ -427,73 +435,98 @@ defmodule ExpressoFirmware.Controller do
 
   @impl true
   def handle_info({:circuits_gpio, @brew_switch_pin, _timestamp, 1}, state) do
-    Logger.info(
-      "Brew switch OFF - returning to normal PID. " <>
-        "Restore setpoint to #{state.brew_setpoint}°C and gains to brew baseline"
-    )
-
-    normal_state =
-      struct(state,
-        brew_switch_state: :off,
-        mode: :pid,
-        initialized: false,
-        setpoint: state.brew_setpoint,
-        kp: state.brew_kp,
-        ki: state.brew_ki,
-        kd: state.brew_kd,
-        error_sum: 0.0,
-        last_error: 0,
-        brew_start_ms: nil,
-        disable_reason: nil
+    if debounced?(state.brew_switch_changed_ms) do
+      {:noreply, state}
+    else
+      Logger.info(
+        "Brew switch OFF - returning to normal PID. " <>
+          "Restore setpoint to #{state.brew_setpoint}°C and gains to brew baseline"
       )
 
-    {:noreply, normal_state}
+      normal_state =
+        struct(state,
+          brew_switch_state: :off,
+          brew_switch_changed_ms: System.monotonic_time(:millisecond),
+          mode: :pid,
+          initialized: false,
+          setpoint: state.brew_setpoint,
+          kp: state.brew_kp,
+          ki: state.brew_ki,
+          kd: state.brew_kd,
+          error_sum: 0.0,
+          last_error: 0,
+          brew_start_ms: nil,
+          disable_reason: nil
+        )
+
+      {:noreply, normal_state}
+    end
   end
 
   @impl true
   def handle_info({:circuits_gpio, @brew_switch_pin, _timestamp, 0}, state) do
-    Logger.info(
-      "Brew switch ON - activating PID with feedforward compensation. " <>
-        "Boost setpoint by #{state.brew_cooling_compensation_c}°C and Kp by #{state.brew_kp_multiplier}×"
-    )
+    if debounced?(state.brew_switch_changed_ms) do
+      {:noreply, state}
+    else
+      Logger.info(
+        "Brew switch ON - activating PID with feedforward compensation. " <>
+          "Boost setpoint by #{state.brew_cooling_compensation_c}°C and Kp by #{state.brew_kp_multiplier}×"
+      )
 
-    new_state = brew_pid_state(struct(state, brew_start_ms: System.monotonic_time(:millisecond)))
+      new_state =
+        brew_pid_state(
+          struct(state,
+            brew_start_ms: System.monotonic_time(:millisecond),
+            brew_switch_changed_ms: System.monotonic_time(:millisecond)
+          )
+        )
 
-    # Don't wait for whatever :control_loop timer happens to already be
-    # pending (up to cycle_ms away) — react to the disturbance now.
-    send(self(), :control_loop)
+      # Don't wait for whatever :control_loop timer happens to already be
+      # pending (up to cycle_ms away) — react to the disturbance now.
+      send(self(), :control_loop)
 
-    {:noreply, new_state}
+      {:noreply, new_state}
+    end
   end
 
   @impl true
   def handle_info({:circuits_gpio, @steam_switch_pin, _timestamp, 1}, state) do
-    Logger.info("Steam switch OFF - restoring brew gains and setpoint #{state.brew_setpoint}°C")
+    if debounced?(state.steam_switch_changed_ms) do
+      {:noreply, state}
+    else
+      Logger.info("Steam switch OFF - restoring brew gains and setpoint #{state.brew_setpoint}°C")
 
-    {:noreply,
-     struct(state,
-       steam_switch_state: :off,
-       setpoint: state.brew_setpoint,
-       kp: state.brew_kp,
-       ki: state.brew_ki,
-       kd: state.brew_kd,
-       initialized: false
-     )}
+      {:noreply,
+       struct(state,
+         steam_switch_state: :off,
+         steam_switch_changed_ms: System.monotonic_time(:millisecond),
+         setpoint: state.brew_setpoint,
+         kp: state.brew_kp,
+         ki: state.brew_ki,
+         kd: state.brew_kd,
+         initialized: false
+       )}
+    end
   end
 
   @impl true
   def handle_info({:circuits_gpio, @steam_switch_pin, _timestamp, 0}, state) do
-    Logger.info("Steam switch ON - switching to steam gains and setpoint #{state.steam_setpoint}°C")
+    if debounced?(state.steam_switch_changed_ms) do
+      {:noreply, state}
+    else
+      Logger.info("Steam switch ON - switching to steam gains and setpoint #{state.steam_setpoint}°C")
 
-    {:noreply,
-     struct(state,
-       steam_switch_state: :on,
-       setpoint: state.steam_setpoint,
-       kp: state.steam_kp,
-       ki: state.steam_ki,
-       kd: state.steam_kd,
-       initialized: false
-     )}
+      {:noreply,
+       struct(state,
+         steam_switch_state: :on,
+         steam_switch_changed_ms: System.monotonic_time(:millisecond),
+         setpoint: state.steam_setpoint,
+         kp: state.steam_kp,
+         ki: state.steam_ki,
+         kd: state.steam_kd,
+         initialized: false
+       )}
+    end
   end
 
   @impl true
@@ -725,6 +758,12 @@ defmodule ExpressoFirmware.Controller do
   end
 
   defp valid_reading?(r), do: is_number(r) and r >= @sensor_min_c and r <= @sensor_max_c
+
+  defp debounced?(nil), do: false
+
+  defp debounced?(last_change_ms) do
+    System.monotonic_time(:millisecond) - last_change_ms < @switch_debounce_ms
+  end
 
   defp handle_sensor_failure(state) do
     count = state.sensor_failure_count + 1

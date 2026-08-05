@@ -146,7 +146,11 @@ defmodule ExpressoFirmware.ControllerIntegrationTest do
       assert running_state.last_output >= 0
       assert running_state.last_output <= 100
 
-      # Brew switch OFF (pin 27, value 1 = switch open with pull-up)
+      # Brew switch OFF (pin 27, value 1 = switch open with pull-up). Simulate
+      # real elapsed time so the switch-bounce debounce doesn't treat this as
+      # a bounce of the ON event above (they'd otherwise be sub-millisecond
+      # apart, well inside @switch_debounce_ms).
+      running_state = %{running_state | brew_switch_changed_ms: System.monotonic_time(:millisecond) - 1000}
       {:noreply, post_brew_state} = Controller.handle_info({:circuits_gpio, 27, 0, 1}, running_state)
       assert post_brew_state.setpoint == initial_state.brew_setpoint
       assert post_brew_state.error_sum == 0.0

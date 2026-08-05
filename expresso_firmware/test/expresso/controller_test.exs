@@ -706,6 +706,82 @@ defmodule ExpressoFirmware.ControllerTest do
     end
   end
 
+  describe "switch debounce" do
+    # Regression test: observed on hardware — a single physical brew switch
+    # actuation fired the GPIO interrupt 20+ times within 30ms (mechanical
+    # contact bounce), each one resetting error_sum and swapping gains, and
+    # flooding the 600-sample history ring buffer so badly that 600 samples
+    # spanned ~6 seconds instead of ~10 minutes.
+    test "rapid brew switch bounce is ignored after the first event" do
+      state = %Controller.State{
+        mode: :pid,
+        brew_switch_state: :off,
+        brew_setpoint: 93.5,
+        setpoint: 93.5,
+        kp: 16.0, brew_kp: 16.0, brew_ki: 2.5, brew_kd: 16.0,
+        ki: 2.5, kd: 16.0,
+        error_sum: 0.0, last_error: 0,
+        reading: 93.5,
+        brew_switch_ref: nil, steam_switch_ref: nil,
+        initialized: false
+      }
+
+      {:noreply, first} = Controller.handle_info({:circuits_gpio, 27, 0, 0}, state)
+      assert first.mode == :pid
+      assert first.setpoint > state.setpoint
+
+      # A bounce arriving immediately after (real-world: sub-millisecond,
+      # well inside @switch_debounce_ms) must be a total no-op.
+      {:noreply, bounced_off} = Controller.handle_info({:circuits_gpio, 27, 0, 1}, first)
+      assert bounced_off == first
+
+      {:noreply, bounced_on} = Controller.handle_info({:circuits_gpio, 27, 0, 0}, bounced_off)
+      assert bounced_on == first
+    end
+
+    test "brew switch event after the debounce window elapses is processed normally" do
+      state = %Controller.State{
+        mode: :pid,
+        brew_switch_state: :on,
+        brew_setpoint: 93.5,
+        setpoint: 96.2,
+        kp: 48.0, brew_kp: 16.0, brew_ki: 2.5, brew_kd: 16.0,
+        ki: 2.5, kd: 16.0,
+        error_sum: 5.0, last_error: 1.0,
+        reading: 96.0,
+        brew_switch_ref: nil, steam_switch_ref: nil,
+        initialized: true,
+        # Far outside the debounce window
+        brew_switch_changed_ms: System.monotonic_time(:millisecond) - 1000
+      }
+
+      {:noreply, new_state} = Controller.handle_info({:circuits_gpio, 27, 0, 1}, state)
+      assert new_state.setpoint == 93.5
+      assert new_state.error_sum == 0.0
+    end
+
+    test "rapid steam switch bounce is ignored after the first event" do
+      state = %Controller.State{
+        mode: :pid,
+        steam_switch_state: :off,
+        brew_setpoint: 93.5,
+        steam_setpoint: 155.0,
+        setpoint: 93.5,
+        kp: 16.0, brew_kp: 16.0, brew_ki: 2.5, brew_kd: 16.0,
+        steam_kp: 0.75, steam_ki: 0.0125, steam_kd: 0.0,
+        ki: 2.5, kd: 16.0,
+        error_sum: 0.0, last_error: 0,
+        initialized: false
+      }
+
+      {:noreply, first} = Controller.handle_info({:circuits_gpio, 17, 0, 0}, state)
+      assert first.setpoint == 155.0
+
+      {:noreply, bounced} = Controller.handle_info({:circuits_gpio, 17, 0, 1}, first)
+      assert bounced == first
+    end
+  end
+
   describe "auto-calibration on boot" do
     defmodule ColdHeater do
       def set_output(output, max_output), do: send(ExpressoFirmware.ControllerTest, {:set_output, output, max_output})
