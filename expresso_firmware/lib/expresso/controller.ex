@@ -19,6 +19,13 @@ defmodule ExpressoFirmware.Controller do
   @default_process_gain 1.0
   @history_max 600
 
+  # Anti-windup: max fraction of output the integral term may ever contribute.
+  # error_sum's clamp is derived from this and the *current* ki (rather than a
+  # flat error_sum limit) so integral authority stays consistent regardless of
+  # what ki autotune computes — a fixed error_sum clamp sized for one ki value
+  # silently strangles integral action under a much smaller autotuned ki.
+  @max_integral_output_pct 50.0
+
   # Sensor safety bounds (DS18B20 range is -55°C to +125°C; boiler can't physically exceed these)
   @sensor_min_c 0.0
   @sensor_max_c 200.0
@@ -520,7 +527,7 @@ defmodule ExpressoFirmware.Controller do
           if unclamped_output >= state.max_output or unclamped_output <= state.min_output do
             state.error_sum
           else
-            clamp_integral(state.error_sum + error, state.max_integral)
+            clamp_integral(state.error_sum + error, effective_max_integral(state.ki))
           end
 
         output =
@@ -738,6 +745,11 @@ defmodule ExpressoFirmware.Controller do
   defp clamp_integral(integral, max_integral) when integral > max_integral, do: max_integral
   defp clamp_integral(integral, max_integral) when integral < -max_integral, do: -max_integral
   defp clamp_integral(integral, _), do: integral
+
+  # ki <= 0 contributes nothing to output regardless of error_sum, so the
+  # clamp value is moot — 0.0 keeps error_sum from growing unboundedly.
+  defp effective_max_integral(ki) when ki > 0, do: @max_integral_output_pct / ki
+  defp effective_max_integral(_ki), do: 0.0
 
   defp get_reading(), do: heater().get_reading()
 
