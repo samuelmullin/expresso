@@ -121,10 +121,14 @@ defmodule ExpressoFirmware.ControllerTest do
 
       assert new_state.mode == :pid
       assert_in_delta(new_state.setpoint, 93.5 + 2.7, 0.05)
-      assert_in_delta(new_state.kp, 16.0 * 1.2, 0.01)
+      assert_in_delta(new_state.kp, 16.0 * new_state.brew_kp_multiplier, 0.01)
       assert new_state.error_sum == 0.0
-      assert new_state.last_error == 0
-      assert new_state.initialized == false
+      # Computed immediately against the new setpoint instead of deferred to
+      # the next tick — this state didn't set `reading`, so it's using the
+      # struct default (20.0), far from setpoint; that's fine, this just
+      # checks the mechanism computes last_error rather than leaving it at 0.
+      assert_in_delta(new_state.last_error, new_state.setpoint - state.reading, 0.01)
+      assert new_state.initialized == true
     end
 
     @tag :brew_phase
@@ -160,11 +164,18 @@ defmodule ExpressoFirmware.ControllerTest do
       # Mode should be :pid (not :pwm)
       assert new_state.mode == :pid
 
-      # Kp should be boosted by 1.2× from brew_kp (not from current kp, to prevent compounding)
-      assert_in_delta(new_state.kp, state.brew_kp * 1.2, 0.01)
+      # Kp should be boosted by brew_kp_multiplier from brew_kp (not from current kp, to prevent compounding)
+      assert_in_delta(new_state.kp, state.brew_kp * new_state.brew_kp_multiplier, 0.01)
 
       # Integral should be reset to prevent windup
       assert new_state.error_sum == 0.0
+
+      # Regression: output must be computed on the very next tick, not
+      # deferred a full cycle_ms while re-baselining — the disturbance from
+      # brewing needs the fastest possible response, and there's no
+      # derivative kick to protect against since Lambda-tuned kd is always 0.
+      assert new_state.initialized == true
+      assert_in_delta(new_state.last_error, expected_setpoint - state.reading, 0.01)
     end
 
     @tag :brew_phase

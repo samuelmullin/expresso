@@ -72,7 +72,7 @@ defmodule ExpressoFirmware.Controller do
               lambda_seconds: 10.0,
               # Brew phase feedforward (moved from module attributes)
               brew_cooling_compensation_c: 2.7,
-              brew_kp_multiplier: 1.2,
+              brew_kp_multiplier: 3.0,
               # Autotune toggle
               autotune_enabled: true,
               cycle_ms: 1000,
@@ -457,7 +457,13 @@ defmodule ExpressoFirmware.Controller do
         "Boost setpoint by #{state.brew_cooling_compensation_c}°C and Kp by #{state.brew_kp_multiplier}×"
     )
 
-    {:noreply, brew_pid_state(struct(state, brew_start_ms: System.monotonic_time(:millisecond)))}
+    new_state = brew_pid_state(struct(state, brew_start_ms: System.monotonic_time(:millisecond)))
+
+    # Don't wait for whatever :control_loop timer happens to already be
+    # pending (up to cycle_ms away) — react to the disturbance now.
+    send(self(), :control_loop)
+
+    {:noreply, new_state}
   end
 
   @impl true
@@ -786,16 +792,24 @@ defmodule ExpressoFirmware.Controller do
   end
 
   defp brew_pid_state(state) do
+    new_setpoint = state.brew_setpoint + state.brew_cooling_compensation_c
+
     struct(state,
       brew_switch_state: :on,
       mode: :pid,
-      initialized: false,
-      setpoint: state.brew_setpoint + state.brew_cooling_compensation_c,
+      # Compute output on the very next tick instead of freezing output for a
+      # full cycle_ms to re-baseline first. That freeze exists to avoid a
+      # derivative kick from the setpoint jump, but Lambda-tuned gains always
+      # have kd: 0 (see calculate_lambda_gains/3), so there's nothing to
+      # protect against — it was pure dead time right when the boiler needs
+      # to respond fastest to the brew disturbance.
+      initialized: true,
+      setpoint: new_setpoint,
       kp: state.brew_kp * state.brew_kp_multiplier,
       ki: state.brew_ki,
       kd: state.brew_kd,
       error_sum: 0.0,
-      last_error: 0
+      last_error: new_setpoint - state.reading
     )
   end
 
