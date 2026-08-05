@@ -52,7 +52,7 @@ config :vintage_net,
      }},
     {"wlan0",
      %{
-       type: VintageNet.Technology.WiFi,
+       type: VintageNetWiFi,
        wifi: %{
          key_mgmt: System.get_env("WIFI_KEY_MANAGEMENT", "wpa_psk") |> String.to_atom(),
          ssid: System.get_env("WIFI_SSID", "yourssid"),
