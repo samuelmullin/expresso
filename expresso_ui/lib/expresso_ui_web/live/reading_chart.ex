@@ -28,15 +28,24 @@ defmodule ExpressoUiWeb.ReadingChartComponent do
       history
       |> Enum.map(fn s ->
         %{
-          elapsed: Float.round((Map.get(s, :t, 0) - t0) / 1000.0, 0),
-          temp: Map.get(s, :temp, 0.0),
-          sp: Map.get(s, :sp, 0.0)
+          "elapsed" => Float.round((Map.get(s, :t, 0) - t0) / 1000.0, 0),
+          "Temp" => Map.get(s, :temp, 0.0),
+          "Setpoint" => Map.get(s, :sp, 0.0)
         }
       end)
       |> Contex.Dataset.new()
 
-    chart = Contex.LinePlot.new(dataset, mapping: %{x_col: :elapsed, y_cols: [:temp, :sp]})
-    svg = Contex.Plot.new(500, 250, chart) |> Contex.Plot.to_svg()
+    chart =
+      Contex.LinePlot.new(dataset,
+        mapping: %{x_col: "elapsed", y_cols: ["Temp", "Setpoint"]},
+        colour_palette: ["3949ab", "e0a030"]
+      )
+
+    svg =
+      Contex.Plot.new(500, 260, chart)
+      |> Contex.Plot.plot_options(%{legend_setting: :legend_right})
+      |> Contex.Plot.axis_labels("elapsed (s)", "Temp (C)")
+      |> Contex.Plot.to_svg()
 
     {:ok, assign(socket, svg: svg)}
   end
