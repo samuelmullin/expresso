@@ -9,6 +9,7 @@ defmodule ExpressoUiWeb.ControllerLive do
 
       <!-- Status bar -->
       <div class="status-bar">
+        <img class="status-logo" src={Routes.static_path(ExpressoUiWeb.Endpoint, "/images/expresso_medium.png")} alt="Expresso"/>
         <div class="status-item status-item--large">
           <span class="status-value"><%= Float.round(@temp * 1.0, 1) %>°C</span>
           <span class="status-label">temp</span>
