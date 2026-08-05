@@ -709,10 +709,12 @@ defmodule ExpressoFirmware.ControllerTest do
       assert_receive {:set_output, 50, 100}
     end
 
-    test "init skips calibration when already calibrated" do
+    test "init skips calibration when already calibrated and resumes PID control" do
       Application.put_env(:expresso_firmware, :heater_module, ColdHeater)
       {:ok, state} = Controller.init(calibrated: true)
-      assert state.mode == :disabled
+      assert state.mode == :pid
+      assert state.initialized == false
+      assert state.disable_reason == nil
     end
 
     test "init skips calibration when warm and sets calibration_needed reason" do

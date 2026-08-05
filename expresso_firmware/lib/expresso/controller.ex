@@ -253,7 +253,12 @@ defmodule ExpressoFirmware.Controller do
 
           struct(base_state, disable_reason: :calibration_needed)
         else
-          base_state
+          # Already calibrated — resume active control on every restart (OTA
+          # reboot, crash recovery, power cycle) instead of coming up
+          # :disabled and requiring a manual Enable click or brew-switch
+          # cycle every single time.
+          Logger.info("Calibrated — resuming PID control on boot")
+          struct(base_state, mode: :pid, initialized: false)
         end
       end
 
