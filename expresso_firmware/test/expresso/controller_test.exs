@@ -121,10 +121,14 @@ defmodule ExpressoFirmware.ControllerTest do
 
       assert new_state.mode == :pid
       assert_in_delta(new_state.setpoint, 93.5 + 2.7, 0.05)
-      assert_in_delta(new_state.kp, 16.0 * 1.2, 0.01)
+      assert_in_delta(new_state.kp, 16.0 * new_state.brew_kp_multiplier, 0.01)
       assert new_state.error_sum == 0.0
-      assert new_state.last_error == 0
-      assert new_state.initialized == false
+      # Computed immediately against the new setpoint instead of deferred to
+      # the next tick — this state didn't set `reading`, so it's using the
+      # struct default (20.0), far from setpoint; that's fine, this just
+      # checks the mechanism computes last_error rather than leaving it at 0.
+      assert_in_delta(new_state.last_error, new_state.setpoint - state.reading, 0.01)
+      assert new_state.initialized == true
     end
 
     @tag :brew_phase
@@ -160,11 +164,18 @@ defmodule ExpressoFirmware.ControllerTest do
       # Mode should be :pid (not :pwm)
       assert new_state.mode == :pid
 
-      # Kp should be boosted by 1.2× from brew_kp (not from current kp, to prevent compounding)
-      assert_in_delta(new_state.kp, state.brew_kp * 1.2, 0.01)
+      # Kp should be boosted by brew_kp_multiplier from brew_kp (not from current kp, to prevent compounding)
+      assert_in_delta(new_state.kp, state.brew_kp * new_state.brew_kp_multiplier, 0.01)
 
       # Integral should be reset to prevent windup
       assert new_state.error_sum == 0.0
+
+      # Regression: output must be computed on the very next tick, not
+      # deferred a full cycle_ms while re-baselining — the disturbance from
+      # brewing needs the fastest possible response, and there's no
+      # derivative kick to protect against since Lambda-tuned kd is always 0.
+      assert new_state.initialized == true
+      assert_in_delta(new_state.last_error, expected_setpoint - state.reading, 0.01)
     end
 
     @tag :brew_phase
@@ -692,6 +703,82 @@ defmodule ExpressoFirmware.ControllerTest do
       assert new_state.mode == :disabled
       assert is_nil(new_state.brew_start_ms)
       assert_receive {:set_output, 0, 100}
+    end
+  end
+
+  describe "switch debounce" do
+    # Regression test: observed on hardware — a single physical brew switch
+    # actuation fired the GPIO interrupt 20+ times within 30ms (mechanical
+    # contact bounce), each one resetting error_sum and swapping gains, and
+    # flooding the 600-sample history ring buffer so badly that 600 samples
+    # spanned ~6 seconds instead of ~10 minutes.
+    test "rapid brew switch bounce is ignored after the first event" do
+      state = %Controller.State{
+        mode: :pid,
+        brew_switch_state: :off,
+        brew_setpoint: 93.5,
+        setpoint: 93.5,
+        kp: 16.0, brew_kp: 16.0, brew_ki: 2.5, brew_kd: 16.0,
+        ki: 2.5, kd: 16.0,
+        error_sum: 0.0, last_error: 0,
+        reading: 93.5,
+        brew_switch_ref: nil, steam_switch_ref: nil,
+        initialized: false
+      }
+
+      {:noreply, first} = Controller.handle_info({:circuits_gpio, 27, 0, 0}, state)
+      assert first.mode == :pid
+      assert first.setpoint > state.setpoint
+
+      # A bounce arriving immediately after (real-world: sub-millisecond,
+      # well inside @switch_debounce_ms) must be a total no-op.
+      {:noreply, bounced_off} = Controller.handle_info({:circuits_gpio, 27, 0, 1}, first)
+      assert bounced_off == first
+
+      {:noreply, bounced_on} = Controller.handle_info({:circuits_gpio, 27, 0, 0}, bounced_off)
+      assert bounced_on == first
+    end
+
+    test "brew switch event after the debounce window elapses is processed normally" do
+      state = %Controller.State{
+        mode: :pid,
+        brew_switch_state: :on,
+        brew_setpoint: 93.5,
+        setpoint: 96.2,
+        kp: 48.0, brew_kp: 16.0, brew_ki: 2.5, brew_kd: 16.0,
+        ki: 2.5, kd: 16.0,
+        error_sum: 5.0, last_error: 1.0,
+        reading: 96.0,
+        brew_switch_ref: nil, steam_switch_ref: nil,
+        initialized: true,
+        # Far outside the debounce window
+        brew_switch_changed_ms: System.monotonic_time(:millisecond) - 1000
+      }
+
+      {:noreply, new_state} = Controller.handle_info({:circuits_gpio, 27, 0, 1}, state)
+      assert new_state.setpoint == 93.5
+      assert new_state.error_sum == 0.0
+    end
+
+    test "rapid steam switch bounce is ignored after the first event" do
+      state = %Controller.State{
+        mode: :pid,
+        steam_switch_state: :off,
+        brew_setpoint: 93.5,
+        steam_setpoint: 155.0,
+        setpoint: 93.5,
+        kp: 16.0, brew_kp: 16.0, brew_ki: 2.5, brew_kd: 16.0,
+        steam_kp: 0.75, steam_ki: 0.0125, steam_kd: 0.0,
+        ki: 2.5, kd: 16.0,
+        error_sum: 0.0, last_error: 0,
+        initialized: false
+      }
+
+      {:noreply, first} = Controller.handle_info({:circuits_gpio, 17, 0, 0}, state)
+      assert first.setpoint == 155.0
+
+      {:noreply, bounced} = Controller.handle_info({:circuits_gpio, 17, 0, 1}, first)
+      assert bounced == first
     end
   end
 

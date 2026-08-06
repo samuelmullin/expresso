@@ -137,18 +137,20 @@ defmodule ExpressoFirmware.ControllerIntegrationTest do
       assert brew_state.mode == :pid
       assert brew_state.setpoint > initial_state.setpoint
       assert brew_state.error_sum == 0.0
-      assert brew_state.initialized == false
+      # Output is computed on the very next tick now, not deferred a full
+      # cycle_ms to re-baseline first — see brew_pid_state/1.
+      assert brew_state.initialized == true
 
-      # First PID cycle after brew ON (initializes last_error)
-      {:noreply, init_state, _} = Controller.handle_info(:control_loop, brew_state)
-      assert init_state.initialized == true
-
-      # Second PID cycle (actual PID calculation)
-      {:noreply, running_state, _} = Controller.handle_info(:control_loop, init_state)
+      # First PID cycle after brew ON — real PID calculation immediately
+      {:noreply, running_state, _} = Controller.handle_info(:control_loop, brew_state)
       assert running_state.last_output >= 0
       assert running_state.last_output <= 100
 
-      # Brew switch OFF (pin 27, value 1 = switch open with pull-up)
+      # Brew switch OFF (pin 27, value 1 = switch open with pull-up). Simulate
+      # real elapsed time so the switch-bounce debounce doesn't treat this as
+      # a bounce of the ON event above (they'd otherwise be sub-millisecond
+      # apart, well inside @switch_debounce_ms).
+      running_state = %{running_state | brew_switch_changed_ms: System.monotonic_time(:millisecond) - 1000}
       {:noreply, post_brew_state} = Controller.handle_info({:circuits_gpio, 27, 0, 1}, running_state)
       assert post_brew_state.setpoint == initial_state.brew_setpoint
       assert post_brew_state.error_sum == 0.0
