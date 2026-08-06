@@ -55,7 +55,10 @@ defmodule ExpressoFirmware.GaggiaHeater do
     # its own init/1) never see the struct default of 0.0.
     state =
       try do
-        struct(state, reading: state.sensor_module.get_temp())
+        case state.sensor_module.get_temp() do
+          reading when is_number(reading) -> struct(state, reading: reading)
+          {:error, _reason} -> state
+        end
       rescue
         _ -> state
       catch
@@ -80,22 +83,38 @@ defmodule ExpressoFirmware.GaggiaHeater do
   @impl true
   def handle_info(:reading_loop, state) do
     try do
-      reading = state.sensor_module.get_temp()
+      new_state =
+        case state.sensor_module.get_temp() do
+          reading when is_number(reading) ->
+            override =
+              case reading >= state.max_reading do
+                true ->
+                  Logger.error("Max temp of #{state.max_reading}c exceeded!  Overriding heater.")
+                  disable_pwm(state)
+                  true
 
-      override =
-        case reading >= state.max_reading do
-          true ->
-            Logger.error("Max temp of #{state.max_reading}c exceeded!  Overriding heater.")
+                false ->
+                  false
+              end
+
+            struct(state, %{reading: reading, override: override})
+
+          {:error, reason} ->
+            # Comparing an {:error, _} tuple against max_reading with `>=`
+            # would always be `true` (tuples sort after numbers in Erlang
+            # term ordering) and would stash the tuple itself in `reading`.
+            # Treat any read failure explicitly instead: force override and
+            # clear reading to nil so downstream consumers see an invalid
+            # reading (is_number(nil) is false) rather than a stale or
+            # malformed value.
+            Logger.error("Sensor read failed (#{inspect(reason)}) — overriding heater.")
             disable_pwm(state)
-            true
-
-          false ->
-            false
+            struct(state, %{reading: nil, override: true})
         end
 
       Process.send_after(self(), :reading_loop, state.reading_loop_ms)
 
-      {:noreply, struct(state, %{reading: reading, override: override})}
+      {:noreply, new_state}
     rescue
       error ->
         disable_pwm(state)

@@ -7,6 +7,14 @@ defmodule ExpressoFirmware.GaggiaHeaterTest do
     def get_temp(), do: raise("sensor offline")
   end
 
+  defmodule FaultingSensor do
+    def get_temp(), do: {:error, {:sensor_fault, %{rtd_in_low: 1}}}
+  end
+
+  defmodule NumericSensor do
+    def get_temp(), do: 93.5
+  end
+
   defmodule TestPwm do
     def hardware_pwm(pin, frequency, duty_cycle) do
       send(ExpressoFirmware.GaggiaHeaterTest, {:hardware_pwm, pin, frequency, duty_cycle})
@@ -140,6 +148,60 @@ defmodule ExpressoFirmware.GaggiaHeaterTest do
     assert_receive {:gpio_set_mode, 12, :output}
     assert_receive {:gpio_write, 12, 0}
     assert_receive {:EXIT, ^heater, {%RuntimeError{message: "sensor offline"}, _stack}}
+  end
+
+  test "forces heater off and clears reading when the sensor reports a hardware fault" do
+    {:ok, heater} =
+      GaggiaHeater.start_link(
+        name: nil,
+        sensor_module: FaultingSensor,
+        pwm_module: TestPwm,
+        gpio_module: TestGpio,
+        reading_loop_ms: :timer.hours(1)
+      )
+
+    assert_receive {:hardware_pwm, 12, 1, 0}
+    assert_receive {:gpio_pwm, 12, 0}
+    assert_receive {:gpio_set_mode, 12, :output}
+    assert_receive {:gpio_write, 12, 0}
+
+    GaggiaHeater.set_output(heater, 50, 100)
+    assert_receive {:hardware_pwm, 12, 1, 500_000}
+
+    send(heater, :reading_loop)
+
+    # Regression: comparing the {:error, _} tuple against max_reading with
+    # `>=` used to always evaluate true (tuples sort after numbers in
+    # Erlang term ordering) and stash the tuple itself as `reading` — this
+    # confirms it's handled explicitly instead: heater forced off, and
+    # reading cleared to nil (not the error tuple) so Controller's
+    # is_number/1 check correctly treats it as invalid.
+    assert_receive {:hardware_pwm, 12, 1, 0}
+    assert_receive {:gpio_pwm, 12, 0}
+    assert_receive {:gpio_set_mode, 12, :output}
+    assert_receive {:gpio_write, 12, 0}
+
+    assert GaggiaHeater.get_reading(heater) == nil
+
+    # Heater should stay overridden even if asked for output again.
+    GaggiaHeater.set_output(heater, 50, 100)
+    assert_receive {:hardware_pwm, 12, 1, 0}
+    refute_received {:hardware_pwm, 12, 1, 500_000}
+  end
+
+  test "records a numeric reading normally" do
+    {:ok, heater} =
+      GaggiaHeater.start_link(
+        name: nil,
+        sensor_module: NumericSensor,
+        pwm_module: TestPwm,
+        gpio_module: TestGpio,
+        reading_loop_ms: :timer.hours(1)
+      )
+
+    send(heater, :reading_loop)
+
+    assert GaggiaHeater.get_reading(heater) == 93.5
   end
 
   test "falls back to shutdown when setting nonzero hardware pwm fails" do
