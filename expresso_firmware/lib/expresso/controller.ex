@@ -656,7 +656,32 @@ defmodule ExpressoFirmware.Controller do
   end
 
   @impl true
-  def handle_info(:control_loop, %State{mode: :pid, initialized: false} = state) do
+  def handle_info(:timeout, state) do
+    Logger.error("Watchdog: control loop stalled — forcing restart")
+    {:stop, :watchdog_timeout, state}
+  end
+
+  @impl true
+  def handle_info(:control_loop, %State{} = state) do
+    # Interrupts can be lost to bounce filtering or missed entirely (e.g. a
+    # switch already on at boot). Reconcile against the actual GPIO levels on
+    # every cycle so the controller can never stay stuck in the wrong mode.
+    state
+    |> sync_switch_states()
+    |> do_control_loop()
+  end
+
+  @impl true
+  def handle_info(message, state) do
+    Logger.info(
+      "Unxpected info message received!  Killing PID output.  Message: #{inspect(message)} State: #{inspect(state)}"
+    )
+
+    heater().set_output(0, state.max_output)
+    {:noreply, state}
+  end
+
+  defp do_control_loop(%State{mode: :pid, initialized: false} = state) do
     reading = get_reading()
 
     if valid_reading?(reading) do
@@ -672,8 +697,7 @@ defmodule ExpressoFirmware.Controller do
     end
   end
 
-  @impl true
-  def handle_info(:control_loop, %State{mode: :pid, initialized: true} = state) do
+  defp do_control_loop(%State{mode: :pid, initialized: true} = state) do
     state = maybe_timeout_brew(state)
 
     if state.mode == :disabled do
@@ -714,19 +738,17 @@ defmodule ExpressoFirmware.Controller do
     end
   end
 
-  @impl true
-  def handle_info(:control_loop, %State{mode: :pwm} = state) do
+  defp do_control_loop(%State{mode: :pwm} = state) do
     Logger.warning(
       "PWM mode is deprecated. Brew phase now uses intelligent PID with feedforward. " <>
         "Treating as :pid mode."
     )
 
     # Delegate to PID mode handler (will handle the next control loop)
-    handle_info(:control_loop, struct(state, mode: :pid, initialized: false))
+    do_control_loop(struct(state, mode: :pid, initialized: false))
   end
 
-  @impl true
-  def handle_info(:control_loop, %State{mode: :calibrating} = state) do
+  defp do_control_loop(%State{mode: :calibrating} = state) do
     reading = get_reading()
     elapsed = System.monotonic_time(:millisecond) - state.cal_start_ms
 
@@ -808,8 +830,7 @@ defmodule ExpressoFirmware.Controller do
     end
   end
 
-  @impl true
-  def handle_info(:control_loop, %State{mode: :disabled} = state) do
+  defp do_control_loop(%State{mode: :disabled} = state) do
     Logger.debug("Heater control is disabled")
 
     reading = get_reading()
@@ -820,22 +841,6 @@ defmodule ExpressoFirmware.Controller do
 
     Process.send_after(self(), :control_loop, state.cycle_ms)
     {:noreply, state, 2 * state.cycle_ms}
-  end
-
-  @impl true
-  def handle_info(:timeout, state) do
-    Logger.error("Watchdog: control loop stalled — forcing restart")
-    {:stop, :watchdog_timeout, state}
-  end
-
-  @impl true
-  def handle_info(message, state) do
-    Logger.info(
-      "Unxpected info message received!  Killing PID output.  Message: #{inspect(message)} State: #{inspect(state)}"
-    )
-
-    heater().set_output(0, state.max_output)
-    {:noreply, state}
   end
 
   @impl true
@@ -887,6 +892,42 @@ defmodule ExpressoFirmware.Controller do
       cal_samples: [{0, state.reading}],
       disable_reason: nil
     )
+  end
+
+  defp sync_switch_states(state) do
+    state = sync_switch(state, :brew, @brew_switch_pin, state.brew_switch_ref, state.brew_switch_state)
+    sync_switch(state, :steam, @steam_switch_pin, state.steam_switch_ref, state.steam_switch_state)
+  end
+
+  defp sync_switch(state, _name, _pin, nil, _current), do: state
+
+  defp sync_switch(state, name, pin, ref, current) do
+    case read_gpio(ref) do
+      raw when raw in [0, 1] ->
+        desired = if raw == 0, do: :on, else: :off
+
+        if desired != current do
+          Logger.warning(
+            "Reconciling #{name} switch: GPIO=#{raw} indicates #{desired}, state was #{current}"
+          )
+
+          {:noreply, new_state} = handle_info({:circuits_gpio, pin, 0, raw}, state)
+          new_state
+        else
+          state
+        end
+
+      _ ->
+        state
+    end
+  end
+
+  defp read_gpio(ref) do
+    GPIO.read(ref)
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
   end
 
   defp valid_reading?(r), do: is_number(r) and r >= @sensor_min_c and r <= @sensor_max_c
