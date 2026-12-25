@@ -520,6 +520,27 @@ defmodule ExpressoFirmware.ControllerTest do
       assert_in_delta new_state.kp, 45.0 / 60.0, 0.01
       assert_in_delta new_state.ki, 45.0 / 60.0 / 60.0, 0.001
     end
+
+    test "autotune_lambda applies steam flow compensation Kp multiplier when brew switch is also on" do
+      state = %Controller.State{
+        autotune_enabled: true,
+        tau_seconds: 45.0,
+        process_gain: 1.0,
+        steam_lambda_seconds: 15.0,
+        steam_switch_state: :on,
+        brew_switch_state: :on,
+        steam_kp_multiplier: 3.0,
+        brew_kp: 0.5, brew_ki: 0.01, brew_kd: 0.0,
+        steam_kp: 0.4, steam_ki: 0.008, steam_kd: 0.0,
+        kp: 0.4, ki: 0.008, kd: 0.0
+      }
+
+      {:reply, {:ok, _}, new_state} =
+        Controller.handle_call({:autotune_lambda, 10.0}, nil, state)
+
+      assert_in_delta new_state.kp, 45.0 / 60.0 * 3.0, 0.01
+      assert_in_delta new_state.ki, 45.0 / 60.0 / 60.0, 0.001
+    end
   end
 
   describe "set_config brew anchor sync" do

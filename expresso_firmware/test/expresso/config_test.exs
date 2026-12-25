@@ -62,6 +62,8 @@ defmodule ExpressoFirmware.ConfigTest do
       steam_setpoint: 155.0,
       brew_cooling_compensation_c: 2.7,
       brew_kp_multiplier: 1.2,
+      steam_cooling_compensation_c: 2.7,
+      steam_kp_multiplier: 3.0,
       steam_kp: 0.75,
       steam_ki: 0.0125,
       steam_kd: 0.0,

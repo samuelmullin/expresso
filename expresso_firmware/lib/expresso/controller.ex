@@ -51,6 +51,7 @@ defmodule ExpressoFirmware.Controller do
     :autotune_enabled, :brew_kp, :brew_ki, :brew_kd, :lambda_seconds,
     :tau_seconds, :process_gain, :brew_setpoint, :steam_setpoint,
     :brew_cooling_compensation_c, :brew_kp_multiplier,
+    :steam_cooling_compensation_c, :steam_kp_multiplier,
     :steam_kp, :steam_ki, :steam_kd, :steam_lambda_seconds, :cycle_ms,
     :calibrated
   ]
@@ -79,6 +80,10 @@ defmodule ExpressoFirmware.Controller do
               # Brew phase feedforward (moved from module attributes)
               brew_cooling_compensation_c: 2.7,
               brew_kp_multiplier: 3.0,
+              # Steam phase feedforward when water is flowing (brew switch on
+              # while steaming)
+              steam_cooling_compensation_c: 2.7,
+              steam_kp_multiplier: 3.0,
               # Autotune toggle
               autotune_enabled: true,
               cycle_ms: 1000,
@@ -351,9 +356,11 @@ defmodule ExpressoFirmware.Controller do
       calculate_lambda_gains(state.tau_seconds, state.steam_lambda_seconds, state.process_gain)
 
     # Apply to active gains based on which mode we're in.
-    # Brew-boost (1.2× Kp) must be preserved if a brew is in progress.
+    # Flow-compensation Kp multipliers must be preserved if water is flowing.
     {active_kp, active_ki, active_kd} =
       cond do
+        state.steam_switch_state == :on and state.brew_switch_state == :on ->
+          {new_steam_kp * state.steam_kp_multiplier, new_steam_ki, new_steam_kd}
         state.steam_switch_state == :on ->
           {new_steam_kp, new_steam_ki, new_steam_kd}
         state.brew_switch_state == :on ->
@@ -419,9 +426,27 @@ defmodule ExpressoFirmware.Controller do
     Logger.info("Enabling PID")
 
     base = struct(state, disable_reason: nil)
-    case state.brew_switch_state do
-      :on -> {:noreply, brew_pid_state(base)}
-      :off -> {:noreply, struct(base, mode: :pid, initialized: false)}
+
+    case {state.steam_switch_state, state.brew_switch_state} do
+      {:on, :on} ->
+        {:noreply, steam_flow_pid_state(base)}
+
+      {:on, :off} ->
+        {:noreply,
+         struct(base,
+           mode: :pid,
+           initialized: false,
+           setpoint: state.steam_setpoint,
+           kp: state.steam_kp,
+           ki: state.steam_ki,
+           kd: state.steam_kd
+         )}
+
+      {:off, :on} ->
+        {:noreply, brew_pid_state(base)}
+
+      {:off, :off} ->
+        {:noreply, struct(base, mode: :pid, initialized: false)}
     end
   end
 
@@ -438,28 +463,52 @@ defmodule ExpressoFirmware.Controller do
     if debounced?(state.brew_switch_changed_ms) do
       {:noreply, state}
     else
-      Logger.info(
-        "Brew switch OFF - returning to normal PID. " <>
-          "Restore setpoint to #{state.brew_setpoint}°C and gains to brew baseline"
-      )
+      now = System.monotonic_time(:millisecond)
 
-      normal_state =
-        struct(state,
-          brew_switch_state: :off,
-          brew_switch_changed_ms: System.monotonic_time(:millisecond),
-          mode: :pid,
-          initialized: false,
-          setpoint: state.brew_setpoint,
-          kp: state.brew_kp,
-          ki: state.brew_ki,
-          kd: state.brew_kd,
-          error_sum: 0.0,
-          last_error: 0,
-          brew_start_ms: nil,
-          disable_reason: nil
+      if state.steam_switch_state == :on do
+        # Steam takes precedence: water is no longer flowing, so drop the
+        # steam-flow feedforward and return to baseline steam gains/setpoint.
+        Logger.info(
+          "Brew switch OFF while steaming — ending steam flow compensation, restoring setpoint #{state.steam_setpoint}°C"
         )
 
-      {:noreply, normal_state}
+        {:noreply,
+         struct(state,
+           brew_switch_state: :off,
+           brew_switch_changed_ms: now,
+           brew_start_ms: nil,
+           setpoint: state.steam_setpoint,
+           kp: state.steam_kp,
+           ki: state.steam_ki,
+           kd: state.steam_kd,
+           error_sum: 0.0,
+           last_error: 0,
+           initialized: false
+         )}
+      else
+        Logger.info(
+          "Brew switch OFF - returning to normal PID. " <>
+            "Restore setpoint to #{state.brew_setpoint}°C and gains to brew baseline"
+        )
+
+        normal_state =
+          struct(state,
+            brew_switch_state: :off,
+            brew_switch_changed_ms: now,
+            mode: :pid,
+            initialized: false,
+            setpoint: state.brew_setpoint,
+            kp: state.brew_kp,
+            ki: state.brew_ki,
+            kd: state.brew_kd,
+            error_sum: 0.0,
+            last_error: 0,
+            brew_start_ms: nil,
+            disable_reason: nil
+          )
+
+        {:noreply, normal_state}
+      end
     end
   end
 
@@ -468,24 +517,48 @@ defmodule ExpressoFirmware.Controller do
     if debounced?(state.brew_switch_changed_ms) do
       {:noreply, state}
     else
-      Logger.info(
-        "Brew switch ON - activating PID with feedforward compensation. " <>
-          "Boost setpoint by #{state.brew_cooling_compensation_c}°C and Kp by #{state.brew_kp_multiplier}×"
-      )
+      now = System.monotonic_time(:millisecond)
 
-      new_state =
-        brew_pid_state(
-          struct(state,
-            brew_start_ms: System.monotonic_time(:millisecond),
-            brew_switch_changed_ms: System.monotonic_time(:millisecond)
-          )
+      if state.steam_switch_state == :on do
+        Logger.info(
+          "Brew switch ON while steaming - activating steam flow compensation. " <>
+            "Boost setpoint by #{state.steam_cooling_compensation_c}°C and Kp by #{state.steam_kp_multiplier}×"
         )
 
-      # Don't wait for whatever :control_loop timer happens to already be
-      # pending (up to cycle_ms away) — react to the disturbance now.
-      send(self(), :control_loop)
+        new_state =
+          steam_flow_pid_state(
+            struct(state,
+              brew_switch_state: :on,
+              brew_switch_changed_ms: now,
+              brew_start_ms: nil
+            )
+          )
 
-      {:noreply, new_state}
+        # React to the cold-water refill immediately rather than waiting for
+        # the pending control loop timer.
+        send(self(), :control_loop)
+
+        {:noreply, new_state}
+      else
+        Logger.info(
+          "Brew switch ON - activating PID with feedforward compensation. " <>
+            "Boost setpoint by #{state.brew_cooling_compensation_c}°C and Kp by #{state.brew_kp_multiplier}×"
+        )
+
+        new_state =
+          brew_pid_state(
+            struct(state,
+              brew_start_ms: now,
+              brew_switch_changed_ms: now
+            )
+          )
+
+        # Don't wait for whatever :control_loop timer happens to already be
+        # pending (up to cycle_ms away) — react to the disturbance now.
+        send(self(), :control_loop)
+
+        {:noreply, new_state}
+      end
     end
   end
 
@@ -494,18 +567,39 @@ defmodule ExpressoFirmware.Controller do
     if debounced?(state.steam_switch_changed_ms) do
       {:noreply, state}
     else
-      Logger.info("Steam switch OFF - restoring brew gains and setpoint #{state.brew_setpoint}°C")
+      now = System.monotonic_time(:millisecond)
 
-      {:noreply,
-       struct(state,
-         steam_switch_state: :off,
-         steam_switch_changed_ms: System.monotonic_time(:millisecond),
-         setpoint: state.brew_setpoint,
-         kp: state.brew_kp,
-         ki: state.brew_ki,
-         kd: state.brew_kd,
-         initialized: false
-       )}
+      if state.brew_switch_state == :on do
+        Logger.info(
+          "Steam switch OFF while brew switch is on - switching to brew gains and boosted setpoint"
+        )
+
+        {:noreply,
+         brew_pid_state(
+           struct(state,
+             steam_switch_state: :off,
+             steam_switch_changed_ms: now,
+             brew_start_ms: now,
+             error_sum: 0.0,
+             last_error: 0
+           )
+         )}
+      else
+        Logger.info("Steam switch OFF - restoring brew gains and setpoint #{state.brew_setpoint}°C")
+
+        {:noreply,
+         struct(state,
+           steam_switch_state: :off,
+           steam_switch_changed_ms: now,
+           setpoint: state.brew_setpoint,
+           kp: state.brew_kp,
+           ki: state.brew_ki,
+           kd: state.brew_kd,
+           error_sum: 0.0,
+           last_error: 0,
+           initialized: false
+         )}
+      end
     end
   end
 
@@ -514,18 +608,44 @@ defmodule ExpressoFirmware.Controller do
     if debounced?(state.steam_switch_changed_ms) do
       {:noreply, state}
     else
-      Logger.info("Steam switch ON - switching to steam gains and setpoint #{state.steam_setpoint}°C")
+      now = System.monotonic_time(:millisecond)
 
-      {:noreply,
-       struct(state,
-         steam_switch_state: :on,
-         steam_switch_changed_ms: System.monotonic_time(:millisecond),
-         setpoint: state.steam_setpoint,
-         kp: state.steam_kp,
-         ki: state.steam_ki,
-         kd: state.steam_kd,
-         initialized: false
-       )}
+      if state.brew_switch_state == :on do
+        Logger.info(
+          "Steam switch ON with brew switch on - activating steam flow compensation. " <>
+            "Boost setpoint by #{state.steam_cooling_compensation_c}°C and Kp by #{state.steam_kp_multiplier}×"
+        )
+
+        new_state =
+          steam_flow_pid_state(
+            struct(state,
+              steam_switch_state: :on,
+              steam_switch_changed_ms: now,
+              brew_start_ms: nil
+            )
+          )
+
+        send(self(), :control_loop)
+        {:noreply, new_state}
+      else
+        Logger.info("Steam switch ON - switching to steam gains and setpoint #{state.steam_setpoint}°C")
+
+        {:noreply,
+         struct(state,
+           steam_switch_state: :on,
+           steam_switch_changed_ms: now,
+           setpoint: state.steam_setpoint,
+           kp: state.steam_kp,
+           ki: state.steam_ki,
+           kd: state.steam_kd,
+           error_sum: 0.0,
+           last_error: 0,
+           # Steam supersedes any in-progress brew; the brew timeout must not fire
+           # while the steam switch is on.
+           brew_start_ms: nil,
+           initialized: false
+         )}
+      end
     end
   end
 
@@ -641,6 +761,18 @@ defmodule ExpressoFirmware.Controller do
           # sitting at 0% output forever isn't useful. A failed save leaves the
           # machine :disabled since it genuinely needs attention (it'll
           # re-calibrate on the next cold boot).
+          {active_kp, active_ki, active_kd} =
+            cond do
+              state.steam_switch_state == :on and state.brew_switch_state == :on ->
+                {new_steam_kp * state.steam_kp_multiplier, new_steam_ki, new_steam_kd}
+
+              state.steam_switch_state == :on ->
+                {new_steam_kp, new_steam_ki, new_steam_kd}
+
+              true ->
+                {new_brew_kp, new_brew_ki, new_brew_kd}
+            end
+
           new_state =
             struct(state,
               mode: if(calibrated, do: :pid, else: :disabled),
@@ -649,7 +781,7 @@ defmodule ExpressoFirmware.Controller do
               process_gain: process_gain,
               brew_kp: new_brew_kp, brew_ki: new_brew_ki, brew_kd: new_brew_kd,
               steam_kp: new_steam_kp, steam_ki: new_steam_ki, steam_kd: new_steam_kd,
-              kp: new_brew_kp, ki: new_brew_ki, kd: new_brew_kd,
+              kp: active_kp, ki: active_ki, kd: active_kd,
               cal_samples: [],
               calibrated: calibrated,
               disable_reason: if(calibrated, do: nil, else: :calibration_needed)
@@ -778,7 +910,8 @@ defmodule ExpressoFirmware.Controller do
     end
   end
 
-  defp maybe_timeout_brew(%State{brew_switch_state: :on, brew_start_ms: t0} = state) when not is_nil(t0) do
+  defp maybe_timeout_brew(%State{brew_switch_state: :on, steam_switch_state: :off, brew_start_ms: t0} = state)
+       when not is_nil(t0) do
     elapsed = System.monotonic_time(:millisecond) - t0
 
     if elapsed >= @max_brew_ms do
@@ -849,6 +982,26 @@ defmodule ExpressoFirmware.Controller do
       kd: state.brew_kd,
       error_sum: 0.0,
       last_error: new_setpoint - state.reading
+    )
+  end
+
+  defp steam_flow_pid_state(state) do
+    new_setpoint = state.steam_setpoint + state.steam_cooling_compensation_c
+
+    struct(state,
+      steam_switch_state: :on,
+      mode: :pid,
+      # Same reasoning as brew_pid_state/1: react on the next tick rather than
+      # freezing heater output for a whole cycle while cold water is refilling
+      # the boiler.
+      initialized: true,
+      setpoint: new_setpoint,
+      kp: state.steam_kp * state.steam_kp_multiplier,
+      ki: state.steam_ki,
+      kd: state.steam_kd,
+      error_sum: 0.0,
+      last_error: new_setpoint - state.reading,
+      brew_start_ms: nil
     )
   end
 
