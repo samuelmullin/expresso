@@ -130,6 +130,16 @@ defmodule ExpressoUiWeb.ControllerLive do
               </label>
             </div>
 
+            <div class="settings-section">
+              <h3 class="settings-section-title">Steam Phase</h3>
+              <label>Flow Cooling Comp (°C)
+                <%= number_input f, :steam_cooling_compensation_c, value: @steam_cooling_compensation_c, step: "0.1", class: "settings-input", disabled: @settings_locked %>
+              </label>
+              <label>Flow KP Multiplier
+                <%= number_input f, :steam_kp_multiplier, value: @steam_kp_multiplier, step: "0.01", class: "settings-input", disabled: @settings_locked %>
+              </label>
+            </div>
+
           </div>
 
           <div class="settings-actions">
@@ -282,14 +292,18 @@ defmodule ExpressoUiWeb.ControllerLive do
       with {brew_setpoint, _} <- Float.parse(cfg["brew_setpoint"] || ""),
            {steam_setpoint, _} <- Float.parse(cfg["steam_setpoint"] || ""),
            {brew_cooling_compensation_c, _} <- Float.parse(cfg["brew_cooling_compensation_c"] || ""),
-           {brew_kp_multiplier, _} <- Float.parse(cfg["brew_kp_multiplier"] || "") do
+           {brew_kp_multiplier, _} <- Float.parse(cfg["brew_kp_multiplier"] || ""),
+           {steam_cooling_compensation_c, _} <- Float.parse(cfg["steam_cooling_compensation_c"] || ""),
+           {steam_kp_multiplier, _} <- Float.parse(cfg["steam_kp_multiplier"] || "") do
         {:ok,
          [
            brew_setpoint: brew_setpoint,
            steam_setpoint: steam_setpoint,
            autotune_enabled: autotune_enabled,
            brew_cooling_compensation_c: brew_cooling_compensation_c,
-           brew_kp_multiplier: brew_kp_multiplier
+           brew_kp_multiplier: brew_kp_multiplier,
+           steam_cooling_compensation_c: steam_cooling_compensation_c,
+           steam_kp_multiplier: steam_kp_multiplier
          ]}
       else
         _ -> :error
@@ -375,6 +389,8 @@ defmodule ExpressoUiWeb.ControllerLive do
       process_gain: state.process_gain,
       brew_cooling_compensation_c: state.brew_cooling_compensation_c,
       brew_kp_multiplier: state.brew_kp_multiplier,
+      steam_cooling_compensation_c: state.steam_cooling_compensation_c,
+      steam_kp_multiplier: state.steam_kp_multiplier,
       cycle_ms: state.cycle_ms,
       history: history,
       settings_locked: locked,

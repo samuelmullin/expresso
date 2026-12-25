@@ -21,6 +21,8 @@ defmodule ExpressoUi.StubController do
     process_gain: 1.0,
     brew_cooling_compensation_c: 2.7,
     brew_kp_multiplier: 3.0,
+    steam_cooling_compensation_c: 2.7,
+    steam_kp_multiplier: 3.0,
     cycle_ms: 1000,
     min_output: 0,
     max_output: 100,

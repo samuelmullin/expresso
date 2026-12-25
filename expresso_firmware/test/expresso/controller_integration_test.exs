@@ -56,6 +56,8 @@ defmodule ExpressoFirmware.ControllerIntegrationTest do
       steam_lambda_seconds: 15.0,
       brew_cooling_compensation_c: 2.7,
       brew_kp_multiplier: 1.2,
+      steam_cooling_compensation_c: 2.7,
+      steam_kp_multiplier: 3.0,
       autotune_enabled: true,
       lambda_seconds: 10.0,
       tau_seconds: 45.0,
@@ -228,6 +230,81 @@ defmodule ExpressoFirmware.ControllerIntegrationTest do
 
       assert_in_delta brew_state.kp, state.brew_kp * state.brew_kp_multiplier, 0.01
       refute brew_state.kp == state.steam_kp
+    end
+
+    test "brew switch ON while steaming activates steam flow compensation" do
+      state = base_state(mode: :pid, initialized: true)
+      {:noreply, steam_state} = Controller.handle_info({:circuits_gpio, 17, 0, 0}, state)
+
+      {:noreply, brew_on_state} = Controller.handle_info({:circuits_gpio, 27, 0, 0}, steam_state)
+
+      assert brew_on_state.steam_switch_state == :on
+      assert brew_on_state.brew_switch_state == :on
+      assert_in_delta brew_on_state.kp, state.steam_kp * state.steam_kp_multiplier, 0.0001
+      assert brew_on_state.ki == state.steam_ki
+      assert brew_on_state.kd == state.steam_kd
+      assert_in_delta brew_on_state.setpoint, state.steam_setpoint + state.steam_cooling_compensation_c, 0.0001
+      assert brew_on_state.error_sum == 0.0
+      assert brew_on_state.initialized == true
+      assert brew_on_state.brew_start_ms == nil
+    end
+
+    test "brew switch OFF while steaming returns to baseline steam gains and setpoint" do
+      state =
+        base_state(
+          mode: :pid,
+          initialized: true,
+          steam_switch_state: :on,
+          brew_switch_state: :on,
+          setpoint: 155.0 + 2.7,
+          kp: 0.75 * 3.0,
+          ki: 0.0125,
+          kd: 0.0
+        )
+
+      {:noreply, brew_off_state} = Controller.handle_info({:circuits_gpio, 27, 0, 1}, state)
+
+      assert brew_off_state.steam_switch_state == :on
+      assert brew_off_state.brew_switch_state == :off
+      assert brew_off_state.kp == state.steam_kp
+      assert brew_off_state.ki == state.steam_ki
+      assert brew_off_state.kd == state.steam_kd
+      assert brew_off_state.setpoint == state.steam_setpoint
+      assert brew_off_state.initialized == false
+    end
+
+    test "steam switch ON with brew switch already on activates steam flow compensation" do
+      state = base_state(mode: :pid, brew_switch_state: :on, initialized: true)
+
+      {:noreply, steam_state} = Controller.handle_info({:circuits_gpio, 17, 0, 0}, state)
+
+      assert steam_state.steam_switch_state == :on
+      assert_in_delta steam_state.kp, state.steam_kp * state.steam_kp_multiplier, 0.0001
+      assert_in_delta steam_state.setpoint, state.steam_setpoint + state.steam_cooling_compensation_c, 0.0001
+      assert steam_state.initialized == true
+      assert steam_state.brew_start_ms == nil
+    end
+
+    test "enable_pid while steaming with brew switch on uses steam flow compensation" do
+      state =
+        base_state(
+          mode: :disabled,
+          steam_switch_state: :on,
+          brew_switch_state: :on,
+          setpoint: 155.0,
+          kp: 0.75,
+          ki: 0.0125,
+          kd: 0.0
+        )
+
+      {:noreply, enabled_state} = Controller.handle_cast(:enable_pid, state)
+
+      assert enabled_state.mode == :pid
+      assert_in_delta enabled_state.kp, state.steam_kp * state.steam_kp_multiplier, 0.0001
+      assert enabled_state.ki == state.steam_ki
+      assert enabled_state.kd == state.steam_kd
+      assert_in_delta enabled_state.setpoint, state.steam_setpoint + state.steam_cooling_compensation_c, 0.0001
+      assert enabled_state.initialized == true
     end
   end
 
