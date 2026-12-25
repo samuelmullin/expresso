@@ -121,7 +121,7 @@ defmodule ExpressoFirmware.ControllerIntegrationTest do
     end
 
     test "steam switch OFF restores brew setpoint" do
-      state = base_state(mode: :pid, setpoint: 155.0, initialized: true)
+      state = base_state(mode: :pid, steam_switch_state: :on, setpoint: 155.0, initialized: true)
       # steam_switch_pin is 17 (from config/config.exs)
       {:noreply, new_state} = Controller.handle_info({:circuits_gpio, 17, 0, 1}, state)
       assert new_state.setpoint == state.brew_setpoint
@@ -305,6 +305,45 @@ defmodule ExpressoFirmware.ControllerIntegrationTest do
       assert enabled_state.kd == state.steam_kd
       assert_in_delta enabled_state.setpoint, state.steam_setpoint + state.steam_cooling_compensation_c, 0.0001
       assert enabled_state.initialized == true
+    end
+
+    test "repeated brew switch OFF while steaming does not reset the integrator" do
+      state =
+        base_state(
+          mode: :pid,
+          initialized: true,
+          steam_switch_state: :on,
+          brew_switch_state: :off,
+          setpoint: 155.0,
+          kp: 0.75,
+          ki: 0.0125,
+          kd: 0.0,
+          error_sum: 123.0
+        )
+
+      {:noreply, new_state} = Controller.handle_info({:circuits_gpio, 27, 0, 1}, state)
+
+      assert new_state == state
+      assert new_state.error_sum == 123.0
+    end
+
+    test "repeated steam switch ON while already steaming does not reset the integrator" do
+      state =
+        base_state(
+          mode: :pid,
+          initialized: true,
+          steam_switch_state: :on,
+          setpoint: 155.0,
+          kp: 0.75,
+          ki: 0.0125,
+          kd: 0.0,
+          error_sum: 123.0
+        )
+
+      {:noreply, new_state} = Controller.handle_info({:circuits_gpio, 17, 0, 0}, state)
+
+      assert new_state == state
+      assert new_state.error_sum == 123.0
     end
   end
 

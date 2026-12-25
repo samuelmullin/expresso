@@ -459,6 +459,11 @@ defmodule ExpressoFirmware.Controller do
   end
 
   @impl true
+  def handle_info({:circuits_gpio, @brew_switch_pin, _timestamp, 1}, %State{brew_switch_state: :off} = state) do
+    {:noreply, state}
+  end
+
+  @impl true
   def handle_info({:circuits_gpio, @brew_switch_pin, _timestamp, 1}, state) do
     if debounced?(state.brew_switch_changed_ms) do
       {:noreply, state}
@@ -513,6 +518,11 @@ defmodule ExpressoFirmware.Controller do
   end
 
   @impl true
+  def handle_info({:circuits_gpio, @brew_switch_pin, _timestamp, 0}, %State{brew_switch_state: :on} = state) do
+    {:noreply, state}
+  end
+
+  @impl true
   def handle_info({:circuits_gpio, @brew_switch_pin, _timestamp, 0}, state) do
     if debounced?(state.brew_switch_changed_ms) do
       {:noreply, state}
@@ -563,6 +573,11 @@ defmodule ExpressoFirmware.Controller do
   end
 
   @impl true
+  def handle_info({:circuits_gpio, @steam_switch_pin, _timestamp, 1}, %State{steam_switch_state: :off} = state) do
+    {:noreply, state}
+  end
+
+  @impl true
   def handle_info({:circuits_gpio, @steam_switch_pin, _timestamp, 1}, state) do
     if debounced?(state.steam_switch_changed_ms) do
       {:noreply, state}
@@ -601,6 +616,11 @@ defmodule ExpressoFirmware.Controller do
          )}
       end
     end
+  end
+
+  @impl true
+  def handle_info({:circuits_gpio, @steam_switch_pin, _timestamp, 0}, %State{steam_switch_state: :on} = state) do
+    {:noreply, state}
   end
 
   @impl true
